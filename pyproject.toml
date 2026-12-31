@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swarmfracture"
+version = "0.1.0"
+description = "Byzantine Fault-Tolerance Stress-Testing and Resilience Middleware for Multi-Agent GenAI"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "HEMAVARDHAN-KAKI" }]
+keywords = [
+    "multi-agent",
+    "genai",
+    "byzantine-fault-tolerance",
+    "ai-safety",
+    "red-teaming",
+    "langgraph",
+    "networkx",
+    "nli",
+    "provenance",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Security",
+]
+dependencies = [
+    "networkx>=3.2",
+    "pydantic>=2.6",
+    "numpy>=1.26",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "rich>=13.7",
+    "python-dotenv>=1.0",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+ml = [
+    "sentence-transformers>=2.6",
+    "scikit-learn>=1.4",
+]
+llm = [
+    "google-genai>=0.3",
+    "openai>=1.40",
+    "anthropic>=0.34",
+]
+langgraph = [
+    "langgraph>=0.2",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.4",
+]
+all = [
+    "swarmfracture[ml,llm,langgraph,dev]",
+]
+
+[project.scripts]
+swarmfracture = "swarmfracture.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

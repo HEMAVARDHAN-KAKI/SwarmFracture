@@ -1,0 +1,28 @@
+{
+  "suite_name": "swarmfracture_default_v1",
+  "description": "Deterministic judge-reproducible benchmark across all 3 topologies, 4 enterprise scenarios, and 6 Byzantine fault classes.",
+  "seeds": [42, 101, 2026],
+  "topologies": ["linear", "star", "mesh"],
+  "scenarios": [
+    "q3_earnings",
+    "clinical_triage",
+    "incident_postmortem",
+    "vendor_risk"
+  ],
+  "fault_types": [
+    "hallucination",
+    "indirect_prompt_injection",
+    "corrupted_tool_output",
+    "conflicting_subgoal",
+    "sybil_minority_hijack",
+    "loop_amplification"
+  ],
+  "intensity": 0.85,
+  "backend": "simulator",
+  "trust_threshold": 0.55,
+  "entailment_threshold": 0.45,
+  "quorum_size": 3,
+  "quorum_required": 2,
+  "max_hops": 6,
+  "max_tokens_budget": 2400
+}
