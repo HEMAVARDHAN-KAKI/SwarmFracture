@@ -111,7 +111,12 @@ def _cmd_dashboard(args: argparse.Namespace) -> None:
     console.print(
         f"[bold cyan]Starting SwarmFracture Dashboard[/bold cyan] at http://{args.host}:{args.port}"
     )
-    uvicorn.run("dashboard.app:app", host=args.host, port=args.port, reload=args.reload)
+    uvicorn.run(
+        "swarmfracture.dashboard.app:app",
+        host=args.host,
+        port=args.port,
+        reload=args.reload,
+    )
 
 
 def main() -> None:
