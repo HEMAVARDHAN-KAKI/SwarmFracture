@@ -177,6 +177,8 @@ class TraceEvent(BaseModel):
     fault_active: bool = False
     severity: float = 0.0
     details: dict[str, Any] = Field(default_factory=dict)
+    prev_hash: str = ""
+    event_hash: str = ""
 
 
 class RunMetrics(BaseModel):
@@ -228,6 +230,8 @@ class RunReport(BaseModel):
     topology_nodes: list[dict[str, Any]] = Field(default_factory=list)
     topology_edges: list[dict[str, Any]] = Field(default_factory=list)
     duration_ms: float = 0.0
+    audit_root_hash: str = ""
+    audit_verified: bool = True
 
 
 class ComparisonReport(BaseModel):

@@ -9,6 +9,7 @@ Supports:
 
 from __future__ import annotations
 
+import asyncio
 import os
 from abc import ABC, abstractmethod
 
@@ -72,7 +73,7 @@ class GeminiAdapter(BaseLLMAdapter):
     """Live Google Gemini API adapter."""
 
     def __init__(self, model: str | None = None, api_key: str | None = None) -> None:
-        self.model = model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        self.model = model or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
         self.backend_name = f"gemini:{self.model}"
         if not self.api_key:
@@ -91,10 +92,27 @@ class GeminiAdapter(BaseLLMAdapter):
         adversarial_instruction: str | None = None,
     ) -> tuple[str, int]:
         prompt = _build_prompt(agent_id, role, scenario, context_texts, system_hint, adversarial_instruction)
-        resp = self._client.models.generate_content(model=self.model, contents=prompt)
-        text = (resp.text or "").strip()
-        tokens = max(40, int(len(text.split()) * 1.4) + 30)
-        return text, tokens
+        last_exc: Exception | None = None
+        for attempt in range(4):
+            try:
+                resp = await asyncio.to_thread(
+                    self._client.models.generate_content,
+                    model=self.model,
+                    contents=prompt,
+                )
+                text = (resp.text or "").strip()
+                usage = getattr(resp, "usage_metadata", None)
+                total_tokens = getattr(usage, "total_token_count", None) if usage else None
+                tokens = int(total_tokens) if total_tokens else max(40, int(len(text.split()) * 1.4) + 30)
+                return text, tokens
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc)
+                if ("429" in msg or "RESOURCE_EXHAUSTED" in msg) and attempt < 3:
+                    await asyncio.sleep(16 * (attempt + 1))
+                    continue
+                raise
+        raise last_exc  # pragma: no cover
 
 
 class OpenAIAdapter(BaseLLMAdapter):
