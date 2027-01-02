@@ -231,9 +231,36 @@
     </div>
   </section>
 
+  <section id="customPanel" class="panel" style="display:none; margin-bottom:14px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:12px; flex-wrap:wrap;">
+      <div>
+        <strong style="font-size:13px;">Custom Task &amp; Grounded Source</strong>
+        <span style="color:var(--muted); font-size:12px; margin-left:8px;">Paste your own prompt &amp; source document or load a file (.txt, .md, .csv, .json)</span>
+      </div>
+      <label class="btn-secondary" style="padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px;">
+        Load File
+        <input type="file" id="customFile" accept=".txt,.md,.csv,.json" style="display:none;" />
+      </label>
+    </div>
+    <div style="display:grid; grid-template-columns:1fr 2fr; gap:12px;">
+      <div class="field">
+        <label>Task Prompt</label>
+        <input type="text" id="customTask" placeholder="e.g. Summarize Q4 liquidity and covenant compliance" />
+      </div>
+      <div class="field">
+        <label>Grounded Source Text</label>
+        <textarea id="customSource" rows="2" placeholder="Paste verified facts/metrics here..." style="background:var(--bg); border:1px solid var(--border); color:var(--text); padding:8px 10px; border-radius:8px; font-size:13px; font-family:inherit; resize:vertical;"></textarea>
+      </div>
+    </div>
+  </section>
+
   <div class="summary-banner" id="summaryBanner">
     <span id="summaryText">Ready. Click <b>Run Stress Test</b> to compare unprotected baseline vs BFT middleware.</span>
-    <span id="groundTruthTag" style="color:var(--muted); font-size:12px;"></span>
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <span id="groundTruthTag" style="color:var(--muted); font-size:12px;"></span>
+      <button class="btn-secondary" id="verifyAuditBtn" style="padding:5px 10px; font-size:12px; display:none;">Verify Audit Chain</button>
+      <button class="btn-secondary" id="exportBtn" style="padding:5px 10px; font-size:12px; display:none;">Export JSON</button>
+    </div>
   </div>
 
   <section class="kpi-grid" id="kpiGrid"></section>
@@ -341,29 +368,53 @@
       const res = await fetch('/api/metadata');
       const data = await res.json();
       const scSel = $('scenario');
-      scSel.innerHTML = data.scenarios.map(s => `<option value="${s.id}">${s.domain}: ${s.title}</option>`).join('');
+      scSel.innerHTML = data.scenarios.map(s => `<option value="${s.id}">${s.domain}: ${s.title}</option>`).join('')
+        + '<option value="custom">Custom: Paste Task &amp; Source</option>';
       const ftSel = $('faultType');
       ftSel.innerHTML = data.fault_types.map(f => `<option value="${f}">${f.replace(/_/g, ' ')}</option>`).join('');
     }
+
+    $('scenario').addEventListener('change', e => {
+      $('customPanel').style.display = e.target.value === 'custom' ? 'block' : 'none';
+    });
+
+    $('customFile').addEventListener('change', e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => { $('customSource').value = String(ev.target?.result || '').slice(0, 12000); };
+      reader.readAsText(file);
+    });
 
     async function runStressTest() {
       const btn = $('runBtn');
       btn.disabled = true; btn.textContent = 'Running...';
       try {
+        const scenarioVal = $('scenario').value;
         const payload = {
           topology: $('topology').value,
-          scenario_id: $('scenario').value,
+          scenario_id: scenarioVal,
           fault_type: $('faultType').value,
           intensity: Number($('intensity').value),
           seed: Number($('seed').value),
           backend: $('backend').value,
         };
+        if (scenarioVal === 'custom') {
+          payload.custom_task = $('customTask').value.trim();
+          payload.custom_source = $('customSource').value.trim();
+          if (!payload.custom_task || !payload.custom_source) {
+            throw new Error('Please enter both a Task Prompt and Grounded Source Text.');
+          }
+        }
         const res = await fetch('/api/run', {
           method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
         });
         if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Run failed'); }
         lastReport = await res.json();
         renderReport(lastReport);
+        $('verifyAuditBtn').style.display = 'inline-block';
+        $('verifyAuditBtn').textContent = 'Verify Audit Chain';
+        $('exportBtn').style.display = 'inline-block';
       } catch (e) {
         $('summaryBanner').classList.add('alert');
         $('summaryText').textContent = 'Error: ' + e.message;
@@ -665,6 +716,41 @@
       return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
+    async function verifyAuditChain() {
+      if (!lastReport) return;
+      const btn = $('verifyAuditBtn');
+      btn.textContent = 'Verifying...';
+      try {
+        const res = await fetch('/api/audit/verify', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            trace: lastReport.defended.trace,
+            audit_root_hash: lastReport.defended.audit_root_hash,
+          }),
+        });
+        const out = await res.json();
+        btn.textContent = out.valid
+          ? `SHA-256 Verified (${out.checked_events} events)`
+          : `Tamper Detected!`;
+      } catch {
+        btn.textContent = 'Verify Failed';
+      }
+    }
+
+    function exportReportJson() {
+      if (!lastReport) return;
+      const blob = new Blob([JSON.stringify(lastReport, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `swarmfracture_${lastReport.topology}_${lastReport.scenario_id}_seed${lastReport.seed}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    $('verifyAuditBtn').addEventListener('click', verifyAuditChain);
+    $('exportBtn').addEventListener('click', exportReportJson);
     $('runBtn').addEventListener('click', runStressTest);
     $('benchBtn').addEventListener('click', runBenchmark);
     loadMetadata().then(runStressTest);

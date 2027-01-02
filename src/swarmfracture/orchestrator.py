@@ -13,7 +13,7 @@ from swarmfracture.models import (
     RunReport,
     TopologyType,
 )
-from swarmfracture.scenarios import get_scenario
+from swarmfracture.scenarios import ScenarioSpec, get_scenario
 from swarmfracture.topologies import run_topology
 
 
@@ -31,8 +31,9 @@ class SwarmFractureRunner:
         fault: FaultSpec | None = None,
         middleware: MiddlewareConfig | None = None,
         mode: str = "defended",
+        custom_scenario: ScenarioSpec | None = None,
     ) -> RunReport:
-        scenario = get_scenario(scenario_id)
+        scenario = custom_scenario or get_scenario(scenario_id)
         fault_spec = fault or FaultSpec(fault_type=FaultType.HALLUCINATION, seed=42)
         mw = middleware.model_copy(deep=True) if middleware else MiddlewareConfig()
         mw.enabled = mode == "defended"
@@ -55,6 +56,7 @@ class SwarmFractureRunner:
         seed: int = 42,
         target_agent: str | None = None,
         middleware: MiddlewareConfig | None = None,
+        custom_scenario: ScenarioSpec | None = None,
     ) -> ComparisonReport:
         """Run unprotected baseline vs BFT-defended execution under identical deterministic seed."""
         fault_spec = FaultSpec(
@@ -71,6 +73,7 @@ class SwarmFractureRunner:
             fault=fault_spec,
             middleware=mw_cfg,
             mode="baseline",
+            custom_scenario=custom_scenario,
         )
         defended = await self.run_single(
             topology=topology,
@@ -78,6 +81,7 @@ class SwarmFractureRunner:
             fault=fault_spec,
             middleware=mw_cfg,
             mode="defended",
+            custom_scenario=custom_scenario,
         )
 
         b_ratio = baseline.metrics.blast_radius_ratio

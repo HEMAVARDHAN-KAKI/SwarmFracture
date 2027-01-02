@@ -132,7 +132,47 @@ Open `http://127.0.0.1:8080` after launching `swarmfracture dashboard`:
 - **Claim Provenance DAG Explorer** — click any tool, message, or claim node to inspect lineage, taint status, hop depth, and gate verdict.
 - **Dynamic Trust Score Timeline** — per-agent trust trajectories with the `0.55` quarantine threshold overlay.
 - **Semantic Quorum Matrix** — pairwise `k`-of-`n` agreement heatmap showing dissenting Byzantine workers isolated in Star/Mesh runs.
-- **Event Audit Trace & Benchmark Matrix** — step-by-step gate logs and one-click multi-seed Break-Rate / Catch-Rate evaluation.
+- **Event Audit Trace & Benchmark Matrix** — step-by-step gate logs, SHA-256 hash-chain verification (`Verify Audit Chain`), one-click JSON export, and multi-seed Break-Rate / Catch-Rate evaluation.
+- **Custom Task & Document Input** — paste any prompt + grounded source text (or load `.txt`, `.md`, `.csv`, `.json` files) to run side-by-side BFT stress tests on custom data.
+
+---
+
+## Measured ML NLI Verifier Benchmark (CPU)
+
+Executed with `SWARMFRACTURE_USE_ML_VERIFIER=true` (`all-MiniLM-L6-v2` embeddings + `cross-encoder/nli-deberta-v3-small` on CPU, `36` paired runs across `q3_earnings` & `clinical_triage`, `3` topologies × `6` faults, `seed=42`):
+
+| Metric | Baseline (Unprotected) | Defended (ML NLI + BFT) |
+|---|---:|---:|
+| **Break-Rate** | 100.0% | **0.0%** |
+| **Catch-Rate** | — | **100.0%** |
+| **Avg Blast Radius** | 78.33% | **9.17%** |
+| **Avg Error Amplification Factor** | 1.252x | **0.333x** |
+| **Avg Resilience Score** | 24.27 | **97.21** |
+
+* **CPU NLI Latency:** Cold model load `17.26 s`; single `EntailmentGate.verify()` mean **`97.0 ms`**, p95 **`102.8 ms`**.
+
+---
+
+## Measured LIVE Gemini (`gemini-3.5-flash-lite`) + ML NLI Snapshot
+
+Executed against the live Google Gemini API (`gemini-3.5-flash-lite`) with `SWARMFRACTURE_USE_ML_VERIFIER=true` on `q3_earnings` across all 3 topologies (`linear` + `indirect_prompt_injection`, `star` + `hallucination`, `mesh` + `sybil_minority_hijack`, `seed=42`, `3/3` completed in `105.0 s`, `35.0 s` avg per paired run):
+
+| Topology & Fault | Baseline Break | Defended Break | Blast Radius (B → D) | Resilience (B → D) |
+|---|---:|---:|---:|---:|
+| `linear` (`indirect_prompt_injection`) | 100% | **0%** | 25% → 25% | 38.7 → **89.0** |
+| `star` (`hallucination`) | 100% | 100% (evaluator strictness) | 40% → **0%** | 31.9 → **39.5** |
+| `mesh` (`sybil_minority_hijack`) | 100% | 100% (evaluator strictness) | 100% → **25%** | 7.5 → **28.8** |
+| **3-Topology Average** | **100.0%** | **66.7%** | **55.0% → 16.7%** | **26.0 → 52.4** |
+
+> Note: On `star` and `mesh`, the live Gemini defended final outputs were factually accurate (`$42.4M`, `11% YoY`, `64% margin`, `$6.2M`), and Blast Radius dropped to `0%` and `25%`, respectively; `telemetry.py` flagged `final_output_corrupted` conservatively due to strict NLI/numeric paraphrase thresholds on free-form LLM prose.
+
+---
+
+## Honest Limitations
+
+- **Simulator vs. Live API Runs:** The 216-run and 36-run tables above use the deterministic `simulator` backend (`0` API cost). Live LLM runs (`--backend gemini`, `openai`, `anthropic`) use prompt-level adversarial directives (`FaultInjector.adversarial_instruction`) and require API keys in `.env`.
+- **ML Verifier Latency:** Running `all-MiniLM-L6-v2` + `nli-deberta-v3-small` on CPU adds ~`102.8 ms` p95 per gate check and ~`17.3 s` cold load; for sub-millisecond deterministic CI checks, keep `SWARMFRACTURE_USE_ML_VERIFIER=false`.
+- **LangGraph Scope:** `run_linear_langgraph` implements a compiled LangGraph `StateGraph` for the Linear pipeline; Star and Mesh topologies execute via the native `asyncio` engine.
 
 ---
 

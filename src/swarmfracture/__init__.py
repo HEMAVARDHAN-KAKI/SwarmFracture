@@ -1,5 +1,6 @@
 """SwarmFracture: Byzantine Fault-Tolerance Stress-Testing & Resilience Middleware."""
 
+from swarmfracture.langgraph_engine import is_langgraph_available, run_linear_langgraph
 from swarmfracture.models import (
     AgentMessage,
     Claim,
@@ -35,6 +36,8 @@ __all__ = [
     "TopologyType",
     "TrustRegistry",
     "TrustState",
+    "is_langgraph_available",
+    "run_linear_langgraph",
 ]
 
 __version__ = "0.1.0"

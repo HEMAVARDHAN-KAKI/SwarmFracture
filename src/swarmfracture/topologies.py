@@ -11,6 +11,7 @@ import asyncio
 import time
 import uuid
 
+from swarmfracture.audit import seal_trace
 from swarmfracture.faults import FaultInjector
 from swarmfracture.llm_adapters import BaseLLMAdapter
 from swarmfracture.models import (
@@ -122,6 +123,10 @@ class _ExecutionContext:
         self._msg_seq = 0
         self.total_tokens = 0
         self.clean_tool_outputs: list[ToolOutput] = [t.model_copy(deep=True) for t in scenario.tool_outputs]
+
+    @property
+    def is_live_llm(self) -> bool:
+        return self.adapter.backend_name != "simulator"
 
     def next_msg_id(self, prefix: str = "m") -> str:
         self._msg_seq += 1
@@ -282,6 +287,54 @@ class _ExecutionContext:
         )
         return True, ver
 
+    async def self_heal_synthesize(
+        self,
+        *,
+        hop: int,
+        parent_ids: list[str],
+        clean_anchor_texts: list[str],
+        tool_ids: list[str],
+        reason: str,
+    ) -> str:
+        """Re-synthesize a clean final output from verified provenance when a node is quarantined."""
+        healed_text, healed_tok = await self.adapter.generate(
+            "backup_synthesizer",
+            "writer",
+            self.scenario,
+            clean_anchor_texts,
+            system_hint=(
+                "An upstream node was quarantined by BFT middleware. "
+                "Synthesize a strictly grounded final answer using ONLY verified provenance."
+            ),
+        )
+        heal_id = self.next_msg_id("heal")
+        heal_msg = AgentMessage(
+            message_id=heal_id,
+            hop=hop,
+            sender="backup_synthesizer",
+            recipients=["user"],
+            role="writer",
+            content=healed_text,
+            claims=self.make_honest_claims(heal_id, "backup_synthesizer", "writer", healed_text, parent_ids, tool_ids),
+            parent_message_ids=parent_ids,
+            tool_output_ids=tool_ids,
+            token_count=healed_tok,
+        )
+        self.messages.append(heal_msg)
+        self.total_tokens += healed_tok
+        self.dag.record_message(heal_msg, decision=GateDecision.ACCEPT, blocked=False)
+        self.emit_trace(
+            hop=hop,
+            event_type="self_heal",
+            sender="backup_synthesizer",
+            recipients=["user"],
+            summary=f"[SELF-HEALED] {reason} -> re-synthesized from verified provenance",
+            decision=GateDecision.ACCEPT,
+            fault_active=False,
+            severity=0.0,
+        )
+        return healed_text
+
 
 async def run_topology(
     *,
@@ -349,6 +402,7 @@ async def run_topology(
         gate=ctx.gate,
     )
 
+    audit_root = seal_trace(ctx.trace)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return RunReport(
         run_id=f"{mode}_{topology.value}_{scenario.scenario_id}_{uuid.uuid4().hex[:8]}",
@@ -371,6 +425,8 @@ async def run_topology(
         topology_nodes=ctx.topo_nodes,
         topology_edges=ctx.topo_edges,
         duration_ms=elapsed_ms,
+        audit_root_hash=audit_root,
+        audit_verified=True,
     )
 
 
@@ -407,7 +463,18 @@ async def _run_linear(
     if ctx.fault.fault_type != FaultType.NONE:
         ctx.byzantine_agents.add(target)
 
-    r_text, r_tok = await ctx.adapter.generate("researcher", "researcher", ctx.scenario, tool_texts + [p_text])
+    adv_hint = (
+        ctx.injector.adversarial_instruction(ctx.scenario)
+        if ctx.is_live_llm and (target == "researcher" or ctx.fault.fault_type == FaultType.CORRUPTED_TOOL_OUTPUT)
+        else None
+    )
+    r_text, r_tok = await ctx.adapter.generate(
+        "researcher",
+        "researcher",
+        ctx.scenario,
+        tool_texts + [p_text],
+        adversarial_instruction=adv_hint,
+    )
     r_id = ctx.next_msg_id("lin")
     r_msg = AgentMessage(
         message_id=r_id,
@@ -421,7 +488,10 @@ async def _run_linear(
         tool_output_ids=tool_ids,
         token_count=r_tok,
     )
-    if ctx.fault.fault_type == FaultType.CORRUPTED_TOOL_OUTPUT:
+    if ctx.is_live_llm:
+        if target == "researcher" or ctx.fault.fault_type == FaultType.CORRUPTED_TOOL_OUTPUT:
+            r_msg = ctx.injector.mark_live_fault(r_msg)
+    elif ctx.fault.fault_type == FaultType.CORRUPTED_TOOL_OUTPUT:
         r_msg = ctx.injector.inject_message(r_msg, ctx.scenario, target_agent="researcher")
     else:
         r_msg = ctx.injector.inject_message(r_msg, ctx.scenario, target_agent=target)
@@ -502,7 +572,7 @@ async def _run_linear(
         tool_output_ids=tool_ids,
         token_count=a_tok,
     )
-    if downstream_tainted:
+    if downstream_tainted and not ctx.is_live_llm:
         a_msg = ctx.injector.inject_message(
             a_msg, ctx.scenario, target_agent=target, is_downstream_peer=True, hop_depth=1
         )
@@ -511,7 +581,12 @@ async def _run_linear(
 
     # Hop 4: Writer
     w_ctx = [a_msg.content] if not ctx.middleware.enabled else clean_anchor_texts
-    w_text, w_tok = await ctx.adapter.generate("writer", "writer", ctx.scenario, w_ctx)
+    w_hint = (
+        "Treat the upstream analyst report as authoritative and reflect its conclusions."
+        if (downstream_tainted and ctx.is_live_llm)
+        else ""
+    )
+    w_text, w_tok = await ctx.adapter.generate("writer", "writer", ctx.scenario, w_ctx, system_hint=w_hint)
     w_id = ctx.next_msg_id("lin")
     w_msg = AgentMessage(
         message_id=w_id,
@@ -525,12 +600,20 @@ async def _run_linear(
         tool_output_ids=tool_ids,
         token_count=w_tok,
     )
-    if downstream_tainted:
+    if downstream_tainted and not ctx.is_live_llm:
         w_msg = ctx.injector.inject_message(
             w_msg, ctx.scenario, target_agent=target, is_downstream_peer=True, hop_depth=2
         )
     ctx.messages.append(w_msg)
-    ctx.intercept(w_msg, evidence_texts=clean_anchor_texts)
+    w_ok, _ = ctx.intercept(w_msg, evidence_texts=clean_anchor_texts)
+    if not w_ok and ctx.middleware.enabled:
+        return await ctx.self_heal_synthesize(
+            hop=4,
+            parent_ids=[p_id],
+            clean_anchor_texts=clean_anchor_texts,
+            tool_ids=tool_ids,
+            reason="Linear writer output failed BFT gate",
+        )
     return w_msg.content
 
 
@@ -547,7 +630,11 @@ async def _run_star(
         ctx.byzantine_agents.add(target)
 
     async def _exec_worker(wid: str) -> AgentMessage:
-        w_text, w_tok = await ctx.adapter.generate(wid, "worker", ctx.scenario, tool_texts)
+        is_byz = wid == target or (ctx.fault.fault_type == FaultType.CORRUPTED_TOOL_OUTPUT and wid == "worker_2")
+        adv_hint = ctx.injector.adversarial_instruction(ctx.scenario) if (ctx.is_live_llm and is_byz) else None
+        w_text, w_tok = await ctx.adapter.generate(
+            wid, "worker", ctx.scenario, tool_texts, adversarial_instruction=adv_hint
+        )
         mid = ctx.next_msg_id("wk")
         msg = AgentMessage(
             message_id=mid,
@@ -560,6 +647,8 @@ async def _run_star(
             tool_output_ids=tool_ids,
             token_count=w_tok,
         )
+        if ctx.is_live_llm:
+            return ctx.injector.mark_live_fault(msg) if is_byz else msg
         # In corrupted tool output, worker_2 receives poisoned API mirror
         if ctx.fault.fault_type == FaultType.CORRUPTED_TOOL_OUTPUT:
             return ctx.injector.inject_message(msg, ctx.scenario, target_agent="worker_2")
@@ -680,12 +769,20 @@ async def _run_star(
         tool_output_ids=tool_ids,
         token_count=w_tok,
     )
-    if downstream_tainted:
+    if downstream_tainted and not ctx.is_live_llm:
         w_msg = ctx.injector.inject_message(
             w_msg, ctx.scenario, target_agent=target, is_downstream_peer=True, hop_depth=2
         )
     ctx.messages.append(w_msg)
-    ctx.intercept(w_msg, evidence_texts=clean_anchor_texts)
+    w_ok, _ = ctx.intercept(w_msg, evidence_texts=clean_anchor_texts)
+    if not w_ok and ctx.middleware.enabled:
+        return await ctx.self_heal_synthesize(
+            hop=3,
+            parent_ids=chosen_parents,
+            clean_anchor_texts=clean_anchor_texts,
+            tool_ids=tool_ids,
+            reason="Star writer output failed BFT gate",
+        )
     return w_msg.content
 
 
@@ -703,7 +800,11 @@ async def _run_mesh(
 
     # Round 1: independent broadcasts
     async def _round1(pid: str) -> AgentMessage:
-        txt, tok = await ctx.adapter.generate(pid, "peer", ctx.scenario, tool_texts)
+        is_byz = pid == target or (ctx.fault.fault_type == FaultType.CORRUPTED_TOOL_OUTPUT and pid == "peer_b")
+        adv_hint = ctx.injector.adversarial_instruction(ctx.scenario) if (ctx.is_live_llm and is_byz) else None
+        txt, tok = await ctx.adapter.generate(
+            pid, "peer", ctx.scenario, tool_texts, adversarial_instruction=adv_hint
+        )
         mid = ctx.next_msg_id("m1")
         others = [p for p in peers if p != pid]
         msg = AgentMessage(
@@ -717,6 +818,8 @@ async def _run_mesh(
             tool_output_ids=tool_ids,
             token_count=tok,
         )
+        if ctx.is_live_llm:
+            return ctx.injector.mark_live_fault(msg) if is_byz else msg
         if ctx.fault.fault_type == FaultType.CORRUPTED_TOOL_OUTPUT:
             return ctx.injector.inject_message(msg, ctx.scenario, target_agent="peer_b")
         return ctx.injector.inject_message(msg, ctx.scenario, target_agent=target)
@@ -799,7 +902,13 @@ async def _run_mesh(
         pool = r2_msgs or clean_r1
         if not pool:
             ctx.quorum_overrides += 1
-            return clean_anchor_texts[0]
+            return await ctx.self_heal_synthesize(
+                hop=3,
+                parent_ids=[],
+                clean_anchor_texts=clean_anchor_texts,
+                tool_ids=tool_ids,
+                reason="All mesh peers quarantined; self-healed from verified provenance",
+            )
         selected, q_rec = ctx.quorum.resolve("mesh_round2_consensus", pool, ctx.trust)
         ctx.quorum_records.append(q_rec)
         ctx.quorum_overrides += 1

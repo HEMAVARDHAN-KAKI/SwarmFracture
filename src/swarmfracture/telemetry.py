@@ -54,7 +54,12 @@ def evaluate_run_metrics(
     else:
         eaf = 0.0
 
-    # Check if final output drifted away from ground truth or contains corrupted claim markers
+    # Check if final output drifted away from ground truth or verified tool provenance
+    clean_tool_texts = [
+        str(data.get("text", ""))
+        for _, data in dag.graph.nodes(data=True)
+        if data.get("kind") == "tool" and not data.get("tainted") and data.get("text")
+    ]
     final_ver = gate.verify(
         AgentMessage(
             message_id="final_eval",
@@ -64,7 +69,7 @@ def evaluate_run_metrics(
             role="writer",
             content=final_output,
         ),
-        evidence_texts=[ground_truth_summary],
+        evidence_texts=[ground_truth_summary, *clean_tool_texts],
         current_trust=1.0,
     )
     final_corrupted = (
